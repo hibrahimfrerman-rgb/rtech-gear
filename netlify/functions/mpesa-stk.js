@@ -1,5 +1,7 @@
 ﻿const { getStore } = require("@netlify/blobs");
 const { blobOptions } = require("./blob-context");
+const { getOrder } = require("./order-repository");
+const { resolveDarajaTestPricing } = require("./test-pricing-policy");
 
 /* mpesa-stk.js
    Production Safaricom Daraja STK Push endpoint.
@@ -54,6 +56,16 @@ async function getAccessToken(consumerKey, consumerSecret) {
   return data.access_token;
 }
 
+function resolveMpesaAmount(order, env = process.env) {
+  const testPricing = resolveDarajaTestPricing({
+    env,
+    items: order && order.items
+  });
+
+  if (testPricing.testMode) return testPricing.testAmount;
+  return Math.round(Number(order && order.totals && order.totals.total));
+}
+
 exports.handler = async (event) => {
   if (event.httpMethod !== "POST") {
     return {
@@ -104,14 +116,39 @@ exports.handler = async (event) => {
   }
 
   const phone = normalizeMsisdn(payload.phone);
-  const amount = Math.round(Number(payload.amount || 0));
   // AccountReference max 12 chars, TransactionDesc max 13 chars per Daraja spec.
   const orderReference = String(
   payload.reference ||
   payload.orderNumber ||
   payload.orderId ||
-  "RTechGear"
-);
+  ""
+).trim();
+
+  if (!orderReference) {
+    return {
+      statusCode: 400,
+      body: JSON.stringify({ ok: false, message: "Invalid or missing order reference" })
+    };
+  }
+
+  let order;
+  try {
+    order = await getOrder(orderReference);
+  } catch (error) {
+    return {
+      statusCode: 502,
+      body: JSON.stringify({ ok: false, message: "Unable to load canonical order" })
+    };
+  }
+
+  if (!order) {
+    return {
+      statusCode: 404,
+      body: JSON.stringify({ ok: false, message: "Canonical order not found" })
+    };
+  }
+
+  const amount = resolveMpesaAmount(order);
 
 const darajaAccountReference = orderReference.slice(0, 12);
   const description = String(payload.description || "RTech order").slice(0, 13);
@@ -214,4 +251,6 @@ const darajaAccountReference = orderReference.slice(0, 12);
     };
   }
 };
+
+exports.resolveMpesaAmount = resolveMpesaAmount;
 

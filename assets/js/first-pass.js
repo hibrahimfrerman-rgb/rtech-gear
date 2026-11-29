@@ -1,6 +1,21 @@
 (function () {
   "use strict";
 
+  function getCheckoutIdentity() {
+    const key = "rtech_checkout_identity";
+    try {
+      const stored = sessionStorage.getItem(key);
+      if (stored) return stored;
+      const generated = window.crypto && typeof window.crypto.randomUUID === "function"
+        ? window.crypto.randomUUID()
+        : `RTG-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      sessionStorage.setItem(key, generated);
+      return generated;
+    } catch (_) {
+      return `RTG-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    }
+  }
+
   function el(id) { return document.getElementById(id); }
   function show(e) { if (e) { e.hidden = false; e.setAttribute("aria-hidden", "false"); } }
   function hide(e) { if (e) { e.hidden = true; e.setAttribute("aria-hidden", "true"); } }
@@ -365,6 +380,7 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            checkoutIdentity: getCheckoutIdentity(),
             customer: order.customer,
             items: order.items,
             totals: order.totals,
@@ -383,7 +399,7 @@
 
         const r = await fetch("/.netlify/functions/mpesa-stk", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ phone, name, email, amount: total, reference: canonicalOrder.reference })
+          body: JSON.stringify({ phone, name, email, reference: canonicalOrder.reference })
         });
         const j = await r.json();
         if (!r.ok) throw new Error(j.message || "M-Pesa request failed");

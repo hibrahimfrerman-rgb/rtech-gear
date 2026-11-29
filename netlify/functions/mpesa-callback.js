@@ -1,6 +1,25 @@
 const { getStore } = require("@netlify/blobs");
 const { blobOptions } = require("./blob-context");
 const { getOrder, updateOrderPayment } = require("./order-repository");
+const { resolveDarajaTestPricing } = require("./test-pricing-policy");
+
+function normalizePhone(value) {
+  const digits = String(value || "").replace(/\D/g, "");
+  if (digits.startsWith("254")) return digits;
+  if (digits.startsWith("0")) return "254" + digits.slice(1);
+  return digits;
+}
+
+function resolveExpectedMpesAmount(order, env = process.env) {
+  const testPricing = resolveDarajaTestPricing({
+    env,
+    items: order && order.items
+  });
+  return testPricing.testMode
+    ? testPricing.testAmount
+    : Number(order && order.totals && order.totals.total);
+}
+
 exports.handler = async (event) => {
 
   if (event.httpMethod !== "POST") {
@@ -123,11 +142,36 @@ try {
     return notHandled("No order correlation found");
   }
 
-  const existingOrder = await getOrder(accountReference);
+  let existingOrder = null;
+  try {
+    existingOrder = await getOrder(accountReference);
+  } catch (error) {
+    console.error("Failed to load order for M-Pesa callback:", error);
+    return notHandled("Order lookup failed");
+  }
 
   if (!existingOrder) {
     console.error("UNRECONCILED M-PESA CALLBACK: order not found:", accountReference);
     return notHandled("Order not found");
+  }
+
+  if (paymentStatus === "paid") {
+    const callbackAmount = Number(paymentResult.amount);
+    const storedAmount = resolveExpectedMpesAmount(existingOrder);
+    const callbackPhone = normalizePhone(paymentResult.phone);
+    const storedPhone = normalizePhone(existingOrder.customer && existingOrder.customer.phone);
+    const amountMatches = Number.isFinite(callbackAmount) && Number.isFinite(storedAmount) && callbackAmount === storedAmount;
+    const phoneMatches = Boolean(callbackPhone) && Boolean(storedPhone) && callbackPhone === storedPhone;
+
+    if (!amountMatches || !phoneMatches) {
+      console.error("M-PESA CALLBACK VALIDATION FAILED:", {
+        accountReference,
+        checkoutRequestId,
+        amountMatches,
+        phoneMatches
+      });
+      return notHandled("Callback validation failed");
+    }
   }
 
   // Idempotency: a "paid" order is final. Never rewrite or downgrade it.
@@ -164,3 +208,5 @@ try {
   };
 
 };
+
+exports.resolveExpectedMpesAmount = resolveExpectedMpesAmount;
