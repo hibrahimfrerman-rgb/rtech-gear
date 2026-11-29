@@ -1,7 +1,6 @@
-const { getStore } = require("@netlify/blobs");
-const { blobOptions } = require("./blob-context");
 const { getOrder, updateOrderPayment } = require("./order-repository");
 const { resolveDarajaTestPricing } = require("./test-pricing-policy");
+const { getMpesaCorrelation } = require("./mpesa-correlation-repository");
 
 function normalizePhone(value) {
   const digits = String(value || "").replace(/\D/g, "");
@@ -127,9 +126,7 @@ try {
   // Resolve which order this callback belongs to (needed for paid AND failed).
   let correlation = null;
   try {
-    correlation = await getStore("mpesa-correlations", blobOptions()).get(checkoutRequestId, {
-      type: "json"
-    });
+    correlation = await getMpesaCorrelation(checkoutRequestId);
   } catch (error) {
     console.error("Correlation lookup failed:", error);
     return notHandled("Correlation lookup failed");

@@ -1,7 +1,6 @@
-﻿const { getStore } = require("@netlify/blobs");
-const { blobOptions } = require("./blob-context");
 const { getOrder } = require("./order-repository");
 const { resolveDarajaTestPricing } = require("./test-pricing-policy");
+const { saveMpesaCorrelation } = require("./mpesa-correlation-repository");
 
 /* mpesa-stk.js
    Production Safaricom Daraja STK Push endpoint.
@@ -224,9 +223,7 @@ const darajaAccountReference = orderReference.slice(0, 12);
 
     const checkoutRequestId = stkData.CheckoutRequestID;
 
-    const correlationStore = getStore("mpesa-correlations", blobOptions());
-
-    await correlationStore.setJSON(checkoutRequestId, {
+    await saveMpesaCorrelation({
       accountReference: orderReference,
       checkoutRequestId,
       merchantRequestId: stkData.MerchantRequestID,

@@ -51,7 +51,8 @@ function makePayload(overrides) {
 function makeRepository(fakeBlobs) {
   return createOrderRepository({
     getStore: (name) => fakeBlobs.getStore(name),
-    blobOptions: () => ({})
+    blobOptions: () => ({}),
+    env: { CONTEXT: "production" }
   });
 }
 

@@ -10,7 +10,10 @@
 
 const { createHash, randomUUID } = require("node:crypto");
 const { getStore: netlifyGetStore } = require("@netlify/blobs");
-const { blobOptions: defaultBlobOptions } = require("./blob-context");
+const {
+  blobOptions: defaultBlobOptions,
+  createBlobStoreResolver
+} = require("./blob-context");
 const { resolveDarajaTestPricing } = require("./test-pricing-policy");
 
 const ORDER_STORE_NAME = "rtech-orders";
@@ -238,14 +241,17 @@ function buildOrder({ customer, items, totals, delivery, payment, reference } = 
 
 function createOrderRepository({
   getStore = netlifyGetStore,
-  blobOptions = defaultBlobOptions
+  blobOptions = defaultBlobOptions,
+  env = process.env
 } = {}) {
+  const getContextualStore = createBlobStoreResolver(getStore, blobOptions, env);
+
   function ordersStore() {
-    return getStore(ORDER_STORE_NAME, blobOptions());
+    return getContextualStore(ORDER_STORE_NAME);
   }
 
   function checkoutIdentityStore() {
-    return getStore(CHECKOUT_IDEMPOTENCY_STORE_NAME, blobOptions());
+    return getContextualStore(CHECKOUT_IDEMPOTENCY_STORE_NAME);
   }
 
   async function createOrder(orderInput) {
