@@ -1,6 +1,7 @@
 const { getOrder, updateOrderPayment } = require("./order-repository");
 const { resolveDarajaTestPricing } = require("./test-pricing-policy");
 const { getMpesaCorrelation } = require("./mpesa-correlation-repository");
+const { initializeBlobs } = require("./blob-lambda");
 
 function normalizePhone(value) {
   const digits = String(value || "").replace(/\D/g, "");
@@ -19,7 +20,14 @@ function resolveExpectedMpesAmount(order, env = process.env) {
     : Number(order && order.totals && order.totals.total);
 }
 
-exports.handler = async (event) => {
+function createMpesaCallbackHandler(dependencies = {}) {
+  const loadOrder = dependencies.getOrder || getOrder;
+  const updatePayment = dependencies.updateOrderPayment || updateOrderPayment;
+  const loadCorrelation = dependencies.getMpesaCorrelation || getMpesaCorrelation;
+  const initializeBlobContext = dependencies.initializeBlobs || initializeBlobs;
+  const env = dependencies.env || process.env;
+
+  return async (event) => {
 
   if (event.httpMethod !== "POST") {
     return {
@@ -124,9 +132,16 @@ try {
   });
 
   // Resolve which order this callback belongs to (needed for paid AND failed).
+  try {
+    initializeBlobContext(event);
+  } catch (error) {
+    console.error("Blobs initialization failed:", error);
+    return notHandled("Blobs initialization failed");
+  }
+
   let correlation = null;
   try {
-    correlation = await getMpesaCorrelation(checkoutRequestId);
+    correlation = await loadCorrelation(checkoutRequestId);
   } catch (error) {
     console.error("Correlation lookup failed:", error);
     return notHandled("Correlation lookup failed");
@@ -141,7 +156,7 @@ try {
 
   let existingOrder = null;
   try {
-    existingOrder = await getOrder(accountReference);
+    existingOrder = await loadOrder(accountReference);
   } catch (error) {
     console.error("Failed to load order for M-Pesa callback:", error);
     return notHandled("Order lookup failed");
@@ -154,7 +169,7 @@ try {
 
   if (paymentStatus === "paid") {
     const callbackAmount = Number(paymentResult.amount);
-    const storedAmount = resolveExpectedMpesAmount(existingOrder);
+    const storedAmount = resolveExpectedMpesAmount(existingOrder, env);
     const callbackPhone = normalizePhone(paymentResult.phone);
     const storedPhone = normalizePhone(existingOrder.customer && existingOrder.customer.phone);
     const amountMatches = Number.isFinite(callbackAmount) && Number.isFinite(storedAmount) && callbackAmount === storedAmount;
@@ -187,7 +202,7 @@ try {
   }
 
   try {
-    await updateOrderPayment(accountReference, {
+    await updatePayment(accountReference, {
       status: paymentStatus,
       payment: paymentResult
     });
@@ -204,6 +219,9 @@ try {
     })
   };
 
-};
+  };
+}
 
+exports.handler = createMpesaCallbackHandler();
+exports.createMpesaCallbackHandler = createMpesaCallbackHandler;
 exports.resolveExpectedMpesAmount = resolveExpectedMpesAmount;

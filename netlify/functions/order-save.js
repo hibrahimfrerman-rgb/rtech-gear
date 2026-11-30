@@ -6,6 +6,7 @@
 "use strict";
 
 const { createOrGetOrderForCheckout } = require("./order-repository");
+const { initializeBlobs } = require("./blob-lambda");
 
 function jsonResponse(statusCode, payload) {
   return {
@@ -22,7 +23,7 @@ function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-function createOrderSaveHandler(createCheckoutOrder = createOrGetOrderForCheckout) {
+function createOrderSaveHandler(createCheckoutOrder = createOrGetOrderForCheckout, initializeBlobContext = initializeBlobs) {
   return async (event) => {
     if (event.httpMethod !== "POST") {
       return jsonResponse(405, { ok: false, code: "METHOD_NOT_ALLOWED", message: "Method not allowed" });
@@ -72,6 +73,7 @@ function createOrderSaveHandler(createCheckoutOrder = createOrGetOrderForCheckou
     }
 
     try {
+      initializeBlobContext(event);
       const result = await createCheckoutOrder({
         checkoutIdentity: checkoutIdentity.trim(),
         customer,

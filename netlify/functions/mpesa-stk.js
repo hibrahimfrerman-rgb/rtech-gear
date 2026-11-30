@@ -1,6 +1,7 @@
 const { getOrder } = require("./order-repository");
 const { resolveDarajaTestPricing } = require("./test-pricing-policy");
 const { saveMpesaCorrelation } = require("./mpesa-correlation-repository");
+const { initializeBlobs } = require("./blob-lambda");
 
 /* mpesa-stk.js
    Production Safaricom Daraja STK Push endpoint.
@@ -65,7 +66,12 @@ function resolveMpesaAmount(order, env = process.env) {
   return Math.round(Number(order && order.totals && order.totals.total));
 }
 
-exports.handler = async (event) => {
+function createMpesaStkHandler(dependencies = {}) {
+  const loadOrder = dependencies.getOrder || getOrder;
+  const initializeBlobContext = dependencies.initializeBlobs || initializeBlobs;
+  const env = dependencies.env || process.env;
+
+  return async (event) => {
   if (event.httpMethod !== "POST") {
     return {
       statusCode: 405,
@@ -80,7 +86,7 @@ exports.handler = async (event) => {
     MPESA_SHORTCODE,
     MPESA_PASSKEY,
     MPESA_CALLBACK_URL
-  } = process.env;
+  } = env;
 
   // Missing-env-var check (same pattern as dpo-create-token.js in this codebase).
   const missing = [];
@@ -132,7 +138,8 @@ exports.handler = async (event) => {
 
   let order;
   try {
-    order = await getOrder(orderReference);
+    initializeBlobContext(event);
+    order = await loadOrder(orderReference);
   } catch (error) {
     return {
       statusCode: 502,
@@ -147,7 +154,7 @@ exports.handler = async (event) => {
     };
   }
 
-  const amount = resolveMpesaAmount(order);
+  const amount = resolveMpesaAmount(order, env);
 
 const darajaAccountReference = orderReference.slice(0, 12);
   const description = String(payload.description || "RTech order").slice(0, 13);
@@ -247,7 +254,10 @@ const darajaAccountReference = orderReference.slice(0, 12);
       body: JSON.stringify({ ok: false, message: "M-Pesa request failed. Please try again." })
     };
   }
-};
+  };
+}
 
+exports.handler = createMpesaStkHandler();
+exports.createMpesaStkHandler = createMpesaStkHandler;
 exports.resolveMpesaAmount = resolveMpesaAmount;
 
