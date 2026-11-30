@@ -22,14 +22,14 @@ function resolveBlobStoreName(name, env = process.env) {
     throw new TypeError("A valid logical Blobs store name is required.");
   }
 
-  const context = env && env.CONTEXT;
+  const context = env && env.RTECH_BLOB_CONTEXT;
   if (context === "production") return name;
 
   const prefix = Object.prototype.hasOwnProperty.call(STORE_PREFIX_BY_CONTEXT, context)
     ? STORE_PREFIX_BY_CONTEXT[context]
     : null;
   if (!prefix) {
-    throw new Error("Netlify CONTEXT is missing or unsupported; refusing to select a Blobs store.");
+    throw new Error("RTECH_BLOB_CONTEXT is missing or unsupported; refusing to select a Blobs store.");
   }
 
   return `${prefix}-${name}`;

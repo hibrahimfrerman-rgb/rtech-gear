@@ -48,25 +48,31 @@ function createCorrelationRepositoryFor(fakeBlobs, env) {
 }
 
 test("production keeps existing names and Deploy Preview gets a distinct namespace", () => {
-  assert.equal(resolveBlobStoreName(ORDER_STORE_NAME, { CONTEXT: "production" }), ORDER_STORE_NAME);
+  const storeNames = [ORDER_STORE_NAME, CHECKOUT_IDEMPOTENCY_STORE_NAME, CORRELATION_STORE_NAME];
+  for (const name of storeNames) {
+    assert.equal(resolveBlobStoreName(name, { RTECH_BLOB_CONTEXT: "production" }), name);
+    assert.equal(
+      resolveBlobStoreName(name, { RTECH_BLOB_CONTEXT: "deploy-preview" }),
+      `sandbox-deploy-preview-${name}`
+    );
+  }
   assert.equal(
-    resolveBlobStoreName(ORDER_STORE_NAME, { CONTEXT: "deploy-preview" }),
+    resolveBlobStoreName(ORDER_STORE_NAME, {
+      CONTEXT: "production",
+      RTECH_BLOB_CONTEXT: "deploy-preview"
+    }),
     `sandbox-deploy-preview-${ORDER_STORE_NAME}`
   );
   assert.notEqual(
-    resolveBlobStoreName(CHECKOUT_IDEMPOTENCY_STORE_NAME, { CONTEXT: "production" }),
-    resolveBlobStoreName(CHECKOUT_IDEMPOTENCY_STORE_NAME, { CONTEXT: "deploy-preview" })
-  );
-  assert.notEqual(
-    resolveBlobStoreName(ORDER_STORE_NAME, { CONTEXT: "branch-deploy" }),
-    resolveBlobStoreName(ORDER_STORE_NAME, { CONTEXT: "dev" })
+    resolveBlobStoreName(ORDER_STORE_NAME, { RTECH_BLOB_CONTEXT: "branch-deploy" }),
+    resolveBlobStoreName(ORDER_STORE_NAME, { RTECH_BLOB_CONTEXT: "dev" })
   );
 });
 
 test("orders and checkout idempotency mappings remain isolated by environment", async () => {
   const fakeBlobs = new FakeBlobs();
-  const previewRepository = createOrderRepositoryFor(fakeBlobs, { CONTEXT: "deploy-preview" });
-  const productionRepository = createOrderRepositoryFor(fakeBlobs, { CONTEXT: "production" });
+  const previewRepository = createOrderRepositoryFor(fakeBlobs, { RTECH_BLOB_CONTEXT: "deploy-preview" });
+  const productionRepository = createOrderRepositoryFor(fakeBlobs, { RTECH_BLOB_CONTEXT: "production" });
 
   const preview = await previewRepository.createOrGetOrderForCheckout(checkoutPayload());
   const productionPayload = checkoutPayload({
@@ -97,9 +103,9 @@ test("orders and checkout idempotency mappings remain isolated by environment", 
 
 test("STK correlation writes and callback reads share the same environment-scoped store", async () => {
   const fakeBlobs = new FakeBlobs();
-  const previewEnv = { CONTEXT: "deploy-preview" };
+  const previewEnv = { RTECH_BLOB_CONTEXT: "deploy-preview" };
   const previewOrders = createOrderRepositoryFor(fakeBlobs, previewEnv);
-  const productionOrders = createOrderRepositoryFor(fakeBlobs, { CONTEXT: "production" });
+  const productionOrders = createOrderRepositoryFor(fakeBlobs, { RTECH_BLOB_CONTEXT: "production" });
   const stkCorrelationRepository = createCorrelationRepositoryFor(fakeBlobs, previewEnv);
   const callbackCorrelationRepository = createCorrelationRepositoryFor(fakeBlobs, previewEnv);
   const previewOrder = await previewOrders.createOrGetOrderForCheckout(checkoutPayload());
@@ -120,7 +126,9 @@ test("STK correlation writes and callback reads share the same environment-scope
   assert.equal((await previewOrders.getOrder(correlation.accountReference)).status, "paid");
   assert.equal(await productionOrders.getOrder(correlation.accountReference), null);
 
-  const productionCallbackRepository = createCorrelationRepositoryFor(fakeBlobs, { CONTEXT: "production" });
+  const productionCallbackRepository = createCorrelationRepositoryFor(fakeBlobs, {
+    RTECH_BLOB_CONTEXT: "production"
+  });
   assert.equal(await productionCallbackRepository.get(correlation.checkoutRequestId), null);
   await productionCallbackRepository.save({ ...correlation, accountReference: "RTG-production-order" });
   assert.equal(
@@ -134,20 +142,26 @@ test("STK correlation writes and callback reads share the same environment-scope
 test("missing and unsupported contexts fail closed before creating a production store", async () => {
   for (const env of [
     {},
-    { CONTEXT: "preview" },
-    { CONTEXT: "production " },
-    { CONTEXT: "toString" },
-    { CONTEXT: "__proto__" }
+    { RTECH_BLOB_CONTEXT: "preview" },
+    { RTECH_BLOB_CONTEXT: "production " },
+    { RTECH_BLOB_CONTEXT: "toString" },
+    { RTECH_BLOB_CONTEXT: "__proto__" },
+    { CONTEXT: "production" }
   ]) {
-    assert.throws(() => resolveBlobStoreName(ORDER_STORE_NAME, env), /CONTEXT/);
+    assert.throws(() => resolveBlobStoreName(ORDER_STORE_NAME, env), /RTECH_BLOB_CONTEXT/);
   }
 
   const fakeBlobs = new FakeBlobs();
   const missingContextRepository = createOrderRepositoryFor(fakeBlobs, {});
-  await assert.rejects(missingContextRepository.getOrder("RTG-test-order"), /CONTEXT/);
+  await assert.rejects(missingContextRepository.getOrder("RTG-test-order"), /RTECH_BLOB_CONTEXT/);
 
-  const invalidContextCorrelationRepository = createCorrelationRepositoryFor(fakeBlobs, { CONTEXT: "preview" });
-  assert.throws(() => invalidContextCorrelationRepository.get("ws_CO_test_123"), /CONTEXT/);
+  const invalidContextCorrelationRepository = createCorrelationRepositoryFor(fakeBlobs, {
+    RTECH_BLOB_CONTEXT: "preview"
+  });
+  assert.throws(
+    () => invalidContextCorrelationRepository.get("ws_CO_test_123"),
+    /RTECH_BLOB_CONTEXT/
+  );
   assert.equal(fakeBlobs.stores.size, 0);
 });
 
@@ -159,7 +173,7 @@ test("the injectable store resolver passes scoped names to storage", async () =>
       return name;
     },
     () => ({}),
-    { CONTEXT: "deploy-preview" }
+    { RTECH_BLOB_CONTEXT: "deploy-preview" }
   );
 
   assert.equal(resolver(ORDER_STORE_NAME), `sandbox-deploy-preview-${ORDER_STORE_NAME}`);

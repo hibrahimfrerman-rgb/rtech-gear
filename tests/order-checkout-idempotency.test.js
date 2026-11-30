@@ -52,7 +52,7 @@ function makeRepository(fakeBlobs) {
   return createOrderRepository({
     getStore: (name) => fakeBlobs.getStore(name),
     blobOptions: () => ({}),
-    env: { CONTEXT: "production" }
+    env: { RTECH_BLOB_CONTEXT: "production" }
   });
 }
 
