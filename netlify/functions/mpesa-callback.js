@@ -29,6 +29,17 @@ function createMpesaCallbackHandler(dependencies = {}) {
 
   return async (event) => {
 
+  // Some Daraja validation paths probe callback URLs with GET/HEAD before
+  // accepting an STK request. Keep those probes successful without processing
+  // payment data; only POST is allowed to reach the reconciliation logic.
+  if (event.httpMethod === "GET" || event.httpMethod === "HEAD") {
+    return {
+      statusCode: 200,
+      headers: { "Content-Type": "application/json" },
+      body: event.httpMethod === "HEAD" ? "" : JSON.stringify({ ok: true, message: "Callback endpoint ready" })
+    };
+  }
+
   if (event.httpMethod !== "POST") {
     return {
       statusCode: 405,
