@@ -11,6 +11,46 @@ const { initializeBlobs } = require("./blob-lambda");
 
 // Sandbox by default; set MPESA_BASE_URL="https://api.safaricom.co.ke" in Netlify env for production.
 const DARAJA_BASE_URL = process.env.MPESA_BASE_URL || "https://sandbox.safaricom.co.ke";
+const MPESA_CALLBACK_PATH = "/api/payment-result";
+
+function isPublicHostname(hostname) {
+  const host = hostname.toLowerCase();
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return false;
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(host)) {
+    const parts = host.split(".").map(Number);
+    if (parts.some((part) => part > 255)) return false;
+    return !(parts[0] === 10 || parts[0] === 127 || parts[0] === 0 ||
+      (parts[0] === 169 && parts[1] === 254) ||
+      (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
+      (parts[0] === 192 && parts[1] === 168));
+  }
+  return host.includes(".");
+}
+
+function resolveCallbackUrl(env = process.env) {
+  // Netlify supplies DEPLOY_PRIME_URL for each deploy (including previews) and
+  // URL for the primary site. They provide a safe fallback when a stale or
+  // malformed MPESA_CALLBACK_URL was configured in the deploy environment.
+  const configured = String(env.MPESA_CALLBACK_URL || "").trim();
+  const candidates = [configured, env.DEPLOY_PRIME_URL, env.URL].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      const url = new URL(candidate);
+      if (url.protocol !== "https:" || !isPublicHostname(url.hostname) || url.username || url.password) continue;
+      url.pathname = MPESA_CALLBACK_PATH;
+      url.search = "";
+      url.hash = "";
+      return url.toString();
+    } catch (_) {
+      // Try the next Netlify-provided origin.
+    }
+  }
+  return null;
+}
+
+function safeProviderDetail(value) {
+  return typeof value === "string" ? value.replace(/[\r\n\t]+/g, " ").slice(0, 300) : undefined;
+}
 
 // Daraja requires timestamp as YYYYMMDDHHmmss.
 function getTimestamp() {
@@ -94,7 +134,8 @@ function createMpesaStkHandler(dependencies = {}) {
   if (!MPESA_CONSUMER_SECRET) missing.push("MPESA_CONSUMER_SECRET");
   if (!MPESA_SHORTCODE) missing.push("MPESA_SHORTCODE");
   if (!MPESA_PASSKEY) missing.push("MPESA_PASSKEY");
-  if (!MPESA_CALLBACK_URL) missing.push("MPESA_CALLBACK_URL");
+  const callbackUrl = resolveCallbackUrl(env);
+  if (!callbackUrl) missing.push("MPESA_CALLBACK_URL (or Netlify URL/DEPLOY_PRIME_URL)");
 
   if (missing.length) {
     return {
@@ -107,6 +148,9 @@ function createMpesaStkHandler(dependencies = {}) {
       })
     };
   }
+
+  const parsedCallback = new URL(callbackUrl);
+  console.info("M-Pesa callback endpoint:", `${parsedCallback.hostname}${parsedCallback.pathname}`);
 
   // Request body parsing.
   let payload;
@@ -199,7 +243,7 @@ const darajaAccountReference = orderReference.slice(0, 12);
     PartyA: phone,
     PartyB: MPESA_SHORTCODE,
     PhoneNumber: phone,
-    CallBackURL: MPESA_CALLBACK_URL,
+    CallBackURL: callbackUrl,
     AccountReference: darajaAccountReference,
     TransactionDesc: description
   };
@@ -215,9 +259,22 @@ const darajaAccountReference = orderReference.slice(0, 12);
       body: JSON.stringify(stkPayload)
     });
 
-    const stkData = await stkRes.json();
+    let stkData = {};
+    try {
+      stkData = await stkRes.json();
+    } catch (_) {
+      // Keep provider response parsing failures from hiding its HTTP status.
+    }
 
     if (!stkRes.ok || stkData.ResponseCode !== "0") {
+      console.error("Daraja STK request rejected:", {
+        status: stkRes.status,
+        errorCode: safeProviderDetail(stkData.errorCode),
+        errorMessage: safeProviderDetail(stkData.errorMessage),
+        responseDescription: safeProviderDetail(stkData.ResponseDescription),
+        callbackHost: parsedCallback.hostname,
+        callbackPath: parsedCallback.pathname
+      });
       return {
         statusCode: 502,
         headers: { "Content-Type": "application/json" },
@@ -260,4 +317,5 @@ const darajaAccountReference = orderReference.slice(0, 12);
 exports.handler = createMpesaStkHandler();
 exports.createMpesaStkHandler = createMpesaStkHandler;
 exports.resolveMpesaAmount = resolveMpesaAmount;
+exports.resolveCallbackUrl = resolveCallbackUrl;
 
