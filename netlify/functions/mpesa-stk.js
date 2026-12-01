@@ -28,11 +28,11 @@ function isPublicHostname(hostname) {
 }
 
 function resolveCallbackUrl(env = process.env) {
-  // Netlify supplies DEPLOY_PRIME_URL for each deploy (including previews) and
-  // URL for the primary site. They provide a safe fallback when a stale or
-  // malformed MPESA_CALLBACK_URL was configured in the deploy environment.
+  // Prefer the active deploy origin so a preview callback returns to the same
+  // preview environment and its isolated payment correlation store. A
+  // configured URL is only a fallback; it may point to an expired preview.
   const configured = String(env.MPESA_CALLBACK_URL || "").trim();
-  const candidates = [configured, env.DEPLOY_PRIME_URL, env.URL].filter(Boolean);
+  const candidates = [env.DEPLOY_PRIME_URL, configured, env.URL].filter(Boolean);
   for (const candidate of candidates) {
     try {
       const url = new URL(candidate);
