@@ -62,7 +62,7 @@ test("mpesa-stk initializes Blobs before canonical order lookup", async () => {
     env: {
       MPESA_CONSUMER_KEY: "test-key",
       MPESA_CONSUMER_SECRET: "test-secret",
-      MPESA_SHORTCODE: "174379",
+      MPESA_SHORTCODE: "TEST_SHORTCODE_PLACEHOLDER",
       MPESA_PASSKEY: "test-passkey",
       MPESA_CALLBACK_URL: "https://example.test/callback",
       MPESA_BASE_URL: "https://sandbox.safaricom.co.ke",
