@@ -60,7 +60,7 @@ function normalOrder() {
 
 function testEnv(overrides) {
   return {
-    CONTEXT: "deploy-preview",
+    RTECH_BLOB_CONTEXT: "deploy-preview",
     RTECH_DARAJA_TEST_MODE: "true",
     MPESA_BASE_URL: "https://sandbox.safaricom.co.ke",
     ...(overrides || {})
@@ -73,14 +73,14 @@ test("STK amount comes from the canonical test order in sandbox mode", () => {
 });
 
 test("STK amount cannot become 1 in production or for another product", () => {
-  assert.equal(resolveMpesaAmount(ringLightOrder(), testEnv({ CONTEXT: "production" })), 4986);
+  assert.equal(resolveMpesaAmount(ringLightOrder(), testEnv({ RTECH_BLOB_CONTEXT: "production" })), 4986);
   assert.equal(resolveMpesaAmount(normalOrder(), testEnv()), 1748);
 });
 
 test("callback expected amount matches test and normal server-controlled amounts", () => {
   assert.equal(resolveExpectedMpesAmount(ringLightOrder(), testEnv()), 1);
   assert.equal(resolveExpectedMpesAmount(normalOrder(), testEnv()), 1748);
-  assert.equal(resolveExpectedMpesAmount(ringLightOrder(), testEnv({ CONTEXT: "production" })), 4986);
+  assert.equal(resolveExpectedMpesAmount(ringLightOrder(), testEnv({ RTECH_BLOB_CONTEXT: "production" })), 4986);
 });
 
 test("browser cannot supply STK amount or test mode through the checkout source contract", () => {

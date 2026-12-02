@@ -14,7 +14,7 @@ const { buildOrder } = require("../netlify/functions/order-repository");
 
 function enabledTestEnv(overrides) {
   return {
-    CONTEXT: "deploy-preview",
+    RTECH_BLOB_CONTEXT: "deploy-preview",
     RTECH_DARAJA_TEST_MODE: "true",
     MPESA_BASE_URL: "https://sandbox.safaricom.co.ke",
     ...(overrides || {})
@@ -43,16 +43,16 @@ function normalItems() {
 
 test("test mode is disabled by default and for missing or malformed configuration", () => {
   assert.equal(isDarajaTestModeEnabled({}), false);
-  assert.equal(isDarajaTestModeEnabled({ CONTEXT: "dev" }), false);
+  assert.equal(isDarajaTestModeEnabled({ RTECH_BLOB_CONTEXT: "dev" }), false);
   assert.equal(isDarajaTestModeEnabled(enabledTestEnv({ RTECH_DARAJA_TEST_MODE: "TRUE " })), false);
   assert.equal(isDarajaTestModeEnabled(enabledTestEnv({ RTECH_DARAJA_TEST_MODE: "1" })), false);
   assert.equal(isDarajaTestModeEnabled(enabledTestEnv({ MPESA_BASE_URL: "https://api.safaricom.co.ke" })), false);
 });
 
 test("production configuration cannot activate test mode", () => {
-  assert.equal(isDarajaTestModeEnabled(enabledTestEnv({ CONTEXT: "production" })), false);
+  assert.equal(isDarajaTestModeEnabled(enabledTestEnv({ RTECH_BLOB_CONTEXT: "production" })), false);
   assert.equal(isDarajaTestModeEnabled(enabledTestEnv({
-    CONTEXT: "production",
+    RTECH_BLOB_CONTEXT: "production",
     RTECH_DARAJA_TEST_MODE: "true",
     MPESA_BASE_URL: "https://sandbox.safaricom.co.ke"
   })), false);
@@ -93,7 +93,7 @@ test("browser test fields cannot activate test mode or change the amount", () =>
   });
 
   const liveResult = resolveDarajaTestPricing({
-    env: { CONTEXT: "production", RTECH_DARAJA_TEST_MODE: "true", MPESA_BASE_URL: "https://sandbox.safaricom.co.ke" },
+    env: { RTECH_BLOB_CONTEXT: "production", RTECH_DARAJA_TEST_MODE: "true", MPESA_BASE_URL: "https://sandbox.safaricom.co.ke" },
     items: ringLightItems(),
     browserTestMode: true,
     browserTestAmount: 1
@@ -112,12 +112,12 @@ test("test metadata is server-generated and never replaces real totals or catalo
   assert.equal(ringLight.price_ksh, 1);
   assert.equal(ringLight.variants[0].price_ksh, 1);
 
-  const previousContext = process.env.CONTEXT;
+  const previousContext = process.env.RTECH_BLOB_CONTEXT;
   const previousTestMode = process.env.RTECH_DARAJA_TEST_MODE;
   const previousBaseUrl = process.env.MPESA_BASE_URL;
 
   try {
-    process.env.CONTEXT = "deploy-preview";
+    process.env.RTECH_BLOB_CONTEXT = "deploy-preview";
     process.env.RTECH_DARAJA_TEST_MODE = "true";
     process.env.MPESA_BASE_URL = "https://sandbox.safaricom.co.ke";
 
@@ -139,8 +139,8 @@ test("test metadata is server-generated and never replaces real totals or catalo
     assert.equal(order.totals.subtotal, 1);
     assert.equal(order.totals.total, 1);
   } finally {
-    if (previousContext === undefined) delete process.env.CONTEXT;
-    else process.env.CONTEXT = previousContext;
+    if (previousContext === undefined) delete process.env.RTECH_BLOB_CONTEXT;
+    else process.env.RTECH_BLOB_CONTEXT = previousContext;
     if (previousTestMode === undefined) delete process.env.RTECH_DARAJA_TEST_MODE;
     else process.env.RTECH_DARAJA_TEST_MODE = previousTestMode;
     if (previousBaseUrl === undefined) delete process.env.MPESA_BASE_URL;
@@ -149,12 +149,12 @@ test("test metadata is server-generated and never replaces real totals or catalo
 });
 
 test("live environment produces no test metadata", () => {
-  const previousContext = process.env.CONTEXT;
+  const previousContext = process.env.RTECH_BLOB_CONTEXT;
   const previousTestMode = process.env.RTECH_DARAJA_TEST_MODE;
   const previousBaseUrl = process.env.MPESA_BASE_URL;
 
   try {
-    process.env.CONTEXT = "production";
+    process.env.RTECH_BLOB_CONTEXT = "production";
     process.env.RTECH_DARAJA_TEST_MODE = "true";
     process.env.MPESA_BASE_URL = "https://sandbox.safaricom.co.ke";
 
@@ -170,8 +170,8 @@ test("live environment produces no test metadata", () => {
 
     assert.equal(order.testPricing, undefined);
   } finally {
-    if (previousContext === undefined) delete process.env.CONTEXT;
-    else process.env.CONTEXT = previousContext;
+    if (previousContext === undefined) delete process.env.RTECH_BLOB_CONTEXT;
+    else process.env.RTECH_BLOB_CONTEXT = previousContext;
     if (previousTestMode === undefined) delete process.env.RTECH_DARAJA_TEST_MODE;
     else process.env.RTECH_DARAJA_TEST_MODE = previousTestMode;
     if (previousBaseUrl === undefined) delete process.env.MPESA_BASE_URL;

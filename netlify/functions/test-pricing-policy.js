@@ -8,8 +8,8 @@ const TEST_VARIANT_IDS = new Set([
 
 function isDarajaTestModeEnabled(env) {
   const environment = env || process.env;
-  const context = typeof environment.CONTEXT === "string"
-    ? environment.CONTEXT.trim().toLowerCase()
+  const context = typeof environment.RTECH_BLOB_CONTEXT === "string"
+    ? environment.RTECH_BLOB_CONTEXT
     : "";
 
   if (!["dev", "branch-deploy", "deploy-preview"].includes(context)) {
@@ -26,7 +26,7 @@ function isDarajaTestModeEnabled(env) {
   if (typeof environment.MPESA_BASE_URL !== "string") {
     return false;
   }
-  if (environment.MPESA_BASE_URL.trim() !== "https://sandbox.safaricom.co.ke") {
+  if (environment.MPESA_BASE_URL !== "https://sandbox.safaricom.co.ke") {
     return false;
   }
 
