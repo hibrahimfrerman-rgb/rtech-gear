@@ -28,24 +28,21 @@ function isPublicHostname(hostname) {
 }
 
 function resolveCallbackUrl(env = process.env) {
-  // Prefer the active deploy origin so a preview callback returns to the same
-  // preview environment and its isolated payment correlation store. A
-  // configured URL is only a fallback; it may point to an expired preview.
   const configured = String(env.MPESA_CALLBACK_URL || "").trim();
-  const candidates = [env.DEPLOY_PRIME_URL, configured, env.URL].filter(Boolean);
-  for (const candidate of candidates) {
-    try {
-      const url = new URL(candidate);
-      if (url.protocol !== "https:" || !isPublicHostname(url.hostname) || url.username || url.password) continue;
-      url.pathname = MPESA_CALLBACK_PATH;
-      url.search = "";
-      url.hash = "";
-      return url.toString();
-    } catch (_) {
-      // Try the next Netlify-provided origin.
+  if (!configured) return null;
+
+  try {
+    const url = new URL(configured);
+    if (url.protocol !== "https:" || !isPublicHostname(url.hostname) || url.username || url.password) {
+      return null;
     }
+    url.pathname = MPESA_CALLBACK_PATH;
+    url.search = "";
+    url.hash = "";
+    return url.toString();
+  } catch (_) {
+    return null;
   }
-  return null;
 }
 
 function safeProviderDetail(value) {
@@ -135,7 +132,7 @@ function createMpesaStkHandler(dependencies = {}) {
   if (!MPESA_SHORTCODE) missing.push("MPESA_SHORTCODE");
   if (!MPESA_PASSKEY) missing.push("MPESA_PASSKEY");
   const callbackUrl = resolveCallbackUrl(env);
-  if (!callbackUrl) missing.push("MPESA_CALLBACK_URL (or Netlify URL/DEPLOY_PRIME_URL)");
+  if (!callbackUrl) missing.push("MPESA_CALLBACK_URL (valid HTTPS public URL required)");
 
   if (missing.length) {
     return {
