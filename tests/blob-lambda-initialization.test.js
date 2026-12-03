@@ -193,3 +193,31 @@ test("mpesa-callback does not update an already-paid order for a duplicate callb
     "order"
   ]);
 });
+
+test("mpesa-callback OPTIONS probe returns 200 without processing payment data", async () => {
+  const { createMpesaCallbackHandler } =
+    require("../netlify/functions/mpesa-callback");
+
+  const handler = createMpesaCallbackHandler({
+    getMpesaCorrelation: async () => {
+      throw new Error("OPTIONS must not look up payment correlation");
+    },
+    getOrder: async () => {
+      throw new Error("OPTIONS must not look up orders");
+    },
+    updateOrderPayment: async () => {
+      throw new Error("OPTIONS must not update payment");
+    },
+    initializeBlobs: () => {
+      throw new Error("OPTIONS must not initialize payment storage");
+    }
+  });
+
+  const response = await handler({ httpMethod: "OPTIONS", body: "{}" });
+
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(JSON.parse(response.body), {
+    ok: true,
+    message: "Callback endpoint ready"
+  });
+});
