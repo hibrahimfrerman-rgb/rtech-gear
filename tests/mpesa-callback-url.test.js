@@ -4,24 +4,24 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { resolveCallbackUrl } = require("../netlify/functions/mpesa-stk");
 
-test("configured callback URL wins when a Deploy Preview URL is present", () => {
+test("configured callback URL uses the direct function endpoint", () => {
   const resolved = new URL(resolveCallbackUrl({
     MPESA_CALLBACK_URL: "https://configured.example/custom/path?ignored=yes#ignored",
     DEPLOY_PRIME_URL: "https://preview.example"
   }));
 
   assert.equal(resolved.hostname, "configured.example");
-  assert.equal(resolved.pathname, "/api/payment-result");
+  assert.equal(resolved.pathname, "/.netlify/functions/mpesa-callback");
   assert.equal(resolved.search, "");
   assert.equal(resolved.hash, "");
 });
 
-test("configured callback URL path is normalized to the payment result endpoint", () => {
+test("configured callback URL path is normalized to the direct function endpoint", () => {
   const resolved = new URL(resolveCallbackUrl({
     MPESA_CALLBACK_URL: "https://configured.example/another/path"
   }));
 
-  assert.equal(resolved.pathname, "/api/payment-result");
+  assert.equal(resolved.pathname, "/.netlify/functions/mpesa-callback");
 });
 
 test("missing callback configuration does not fall back to Netlify deploy URLs", () => {

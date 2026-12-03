@@ -11,7 +11,7 @@ const { initializeBlobs } = require("./blob-lambda");
 
 // Sandbox by default; set MPESA_BASE_URL="https://api.safaricom.co.ke" in Netlify env for production.
 const DARAJA_BASE_URL = process.env.MPESA_BASE_URL || "https://sandbox.safaricom.co.ke";
-const MPESA_CALLBACK_PATH = "/api/payment-result";
+const MPESA_CALLBACK_PATH = "/.netlify/functions/mpesa-callback";
 
 function isPublicHostname(hostname) {
   const host = hostname.toLowerCase();
