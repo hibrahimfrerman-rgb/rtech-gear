@@ -191,6 +191,7 @@ function buildOrder({ customer, items, totals, delivery, payment, reference } = 
 
   const order = {
     reference: reference || `RTG-${Date.now()}`,
+    paymentStatusToken: randomUUID(),
     status: "pending",
     createdAt: now,
     updatedAt: now,
