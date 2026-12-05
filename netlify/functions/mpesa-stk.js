@@ -1,5 +1,7 @@
-﻿const { getStore } = require("@netlify/blobs");
-const { blobOptions } = require("./blob-context");
+const { getOrder } = require("./order-repository");
+const { resolveDarajaTestPricing } = require("./test-pricing-policy");
+const { saveMpesaCorrelation } = require("./mpesa-correlation-repository");
+const { initializeBlobs } = require("./blob-lambda");
 
 /* mpesa-stk.js
    Production Safaricom Daraja STK Push endpoint.
@@ -9,6 +11,43 @@ const { blobOptions } = require("./blob-context");
 
 // Sandbox by default; set MPESA_BASE_URL="https://api.safaricom.co.ke" in Netlify env for production.
 const DARAJA_BASE_URL = process.env.MPESA_BASE_URL || "https://sandbox.safaricom.co.ke";
+const MPESA_CALLBACK_PATH = "/.netlify/functions/mpesa-callback";
+
+function isPublicHostname(hostname) {
+  const host = hostname.toLowerCase();
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return false;
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(host)) {
+    const parts = host.split(".").map(Number);
+    if (parts.some((part) => part > 255)) return false;
+    return !(parts[0] === 10 || parts[0] === 127 || parts[0] === 0 ||
+      (parts[0] === 169 && parts[1] === 254) ||
+      (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
+      (parts[0] === 192 && parts[1] === 168));
+  }
+  return host.includes(".");
+}
+
+function resolveCallbackUrl(env = process.env) {
+  const configured = String(env.MPESA_CALLBACK_URL || "").trim();
+  if (!configured) return null;
+
+  try {
+    const url = new URL(configured);
+    if (url.protocol !== "https:" || !isPublicHostname(url.hostname) || url.username || url.password) {
+      return null;
+    }
+    url.pathname = MPESA_CALLBACK_PATH;
+    url.search = "";
+    url.hash = "";
+    return url.toString();
+  } catch (_) {
+    return null;
+  }
+}
+
+function safeProviderDetail(value) {
+  return typeof value === "string" ? value.replace(/[\r\n\t]+/g, " ").slice(0, 300) : undefined;
+}
 
 // Daraja requires timestamp as YYYYMMDDHHmmss.
 function getTimestamp() {
@@ -54,7 +93,22 @@ async function getAccessToken(consumerKey, consumerSecret) {
   return data.access_token;
 }
 
-exports.handler = async (event) => {
+function resolveMpesaAmount(order, env = process.env) {
+  const testPricing = resolveDarajaTestPricing({
+    env,
+    items: order && order.items
+  });
+
+  if (testPricing.testMode) return testPricing.testAmount;
+  return Math.round(Number(order && order.totals && order.totals.total));
+}
+
+function createMpesaStkHandler(dependencies = {}) {
+  const loadOrder = dependencies.getOrder || getOrder;
+  const initializeBlobContext = dependencies.initializeBlobs || initializeBlobs;
+  const env = dependencies.env || process.env;
+
+  return async (event) => {
   if (event.httpMethod !== "POST") {
     return {
       statusCode: 405,
@@ -69,7 +123,7 @@ exports.handler = async (event) => {
     MPESA_SHORTCODE,
     MPESA_PASSKEY,
     MPESA_CALLBACK_URL
-  } = process.env;
+  } = env;
 
   // Missing-env-var check (same pattern as dpo-create-token.js in this codebase).
   const missing = [];
@@ -77,7 +131,8 @@ exports.handler = async (event) => {
   if (!MPESA_CONSUMER_SECRET) missing.push("MPESA_CONSUMER_SECRET");
   if (!MPESA_SHORTCODE) missing.push("MPESA_SHORTCODE");
   if (!MPESA_PASSKEY) missing.push("MPESA_PASSKEY");
-  if (!MPESA_CALLBACK_URL) missing.push("MPESA_CALLBACK_URL");
+  const callbackUrl = resolveCallbackUrl(env);
+  if (!callbackUrl) missing.push("MPESA_CALLBACK_URL (valid HTTPS public URL required)");
 
   if (missing.length) {
     return {
@@ -90,6 +145,9 @@ exports.handler = async (event) => {
       })
     };
   }
+
+  const parsedCallback = new URL(callbackUrl);
+  console.info("M-Pesa callback endpoint:", `${parsedCallback.hostname}${parsedCallback.pathname}`);
 
   // Request body parsing.
   let payload;
@@ -104,14 +162,40 @@ exports.handler = async (event) => {
   }
 
   const phone = normalizeMsisdn(payload.phone);
-  const amount = Math.round(Number(payload.amount || 0));
   // AccountReference max 12 chars, TransactionDesc max 13 chars per Daraja spec.
   const orderReference = String(
   payload.reference ||
   payload.orderNumber ||
   payload.orderId ||
-  "RTechGear"
-);
+  ""
+).trim();
+
+  if (!orderReference) {
+    return {
+      statusCode: 400,
+      body: JSON.stringify({ ok: false, message: "Invalid or missing order reference" })
+    };
+  }
+
+  let order;
+  try {
+    initializeBlobContext(event);
+    order = await loadOrder(orderReference);
+  } catch (error) {
+    return {
+      statusCode: 502,
+      body: JSON.stringify({ ok: false, message: "Unable to load canonical order" })
+    };
+  }
+
+  if (!order) {
+    return {
+      statusCode: 404,
+      body: JSON.stringify({ ok: false, message: "Canonical order not found" })
+    };
+  }
+
+  const amount = resolveMpesaAmount(order, env);
 
 const darajaAccountReference = orderReference.slice(0, 12);
   const description = String(payload.description || "RTech order").slice(0, 13);
@@ -156,7 +240,7 @@ const darajaAccountReference = orderReference.slice(0, 12);
     PartyA: phone,
     PartyB: MPESA_SHORTCODE,
     PhoneNumber: phone,
-    CallBackURL: MPESA_CALLBACK_URL,
+    CallBackURL: callbackUrl,
     AccountReference: darajaAccountReference,
     TransactionDesc: description
   };
@@ -172,9 +256,22 @@ const darajaAccountReference = orderReference.slice(0, 12);
       body: JSON.stringify(stkPayload)
     });
 
-    const stkData = await stkRes.json();
+    let stkData = {};
+    try {
+      stkData = await stkRes.json();
+    } catch (_) {
+      // Keep provider response parsing failures from hiding its HTTP status.
+    }
 
     if (!stkRes.ok || stkData.ResponseCode !== "0") {
+      console.error("Daraja STK request rejected:", {
+        status: stkRes.status,
+        errorCode: safeProviderDetail(stkData.errorCode),
+        errorMessage: safeProviderDetail(stkData.errorMessage),
+        responseDescription: safeProviderDetail(stkData.ResponseDescription),
+        callbackHost: parsedCallback.hostname,
+        callbackPath: parsedCallback.pathname
+      });
       return {
         statusCode: 502,
         headers: { "Content-Type": "application/json" },
@@ -187,9 +284,7 @@ const darajaAccountReference = orderReference.slice(0, 12);
 
     const checkoutRequestId = stkData.CheckoutRequestID;
 
-    const correlationStore = getStore("mpesa-correlations", blobOptions());
-
-    await correlationStore.setJSON(checkoutRequestId, {
+    await saveMpesaCorrelation({
       accountReference: orderReference,
       checkoutRequestId,
       merchantRequestId: stkData.MerchantRequestID,
@@ -213,5 +308,11 @@ const darajaAccountReference = orderReference.slice(0, 12);
       body: JSON.stringify({ ok: false, message: "M-Pesa request failed. Please try again." })
     };
   }
-};
+  };
+}
+
+exports.handler = createMpesaStkHandler();
+exports.createMpesaStkHandler = createMpesaStkHandler;
+exports.resolveMpesaAmount = resolveMpesaAmount;
+exports.resolveCallbackUrl = resolveCallbackUrl;
 

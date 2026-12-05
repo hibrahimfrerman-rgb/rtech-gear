@@ -1,6 +1,21 @@
 (function () {
   "use strict";
 
+  function getCheckoutIdentity() {
+    const key = "rtech_checkout_identity";
+    try {
+      const stored = sessionStorage.getItem(key);
+      if (stored) return stored;
+      const generated = window.crypto && typeof window.crypto.randomUUID === "function"
+        ? window.crypto.randomUUID()
+        : `RTG-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      sessionStorage.setItem(key, generated);
+      return generated;
+    } catch (_) {
+      return `RTG-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    }
+  }
+
   function el(id) { return document.getElementById(id); }
   function show(e) { if (e) { e.hidden = false; e.setAttribute("aria-hidden", "false"); } }
   function hide(e) { if (e) { e.hidden = true; e.setAttribute("aria-hidden", "true"); } }
@@ -365,6 +380,7 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            checkoutIdentity: getCheckoutIdentity(),
             customer: order.customer,
             items: order.items,
             totals: order.totals,
@@ -383,12 +399,13 @@
 
         const r = await fetch("/.netlify/functions/mpesa-stk", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ phone, name, email, amount: total, reference: canonicalOrder.reference })
+          body: JSON.stringify({ phone, name, email, reference: canonicalOrder.reference })
         });
         const j = await r.json();
-        if (!r.ok) throw new Error(j.message || "M-Pesa request failed");
+        if (!r.ok || !j.ok) throw new Error(j.message || "M-Pesa request failed");
         showStkPendingBanner(phone.replace(/^254/, "0"));
         setPaymentStatus("M-Pesa push sent — check your phone");
+        void watchMpesaPayment(canonicalOrder.reference, canonicalOrder.paymentStatusToken);
       } catch (err) {
         alert(err.message || "M-Pesa request failed. Please try again.");
       }
@@ -495,6 +512,79 @@
   function setPaymentStatus(text) {
     const s = el("checkoutPaymentStatus");
     if (s) s.textContent = text;
+  }
+
+  async function watchMpesaPayment(reference, statusToken) {
+    if (!reference || !statusToken) {
+      setPaymentStatus("Payment sent; confirmation is still pending.");
+      return;
+    }
+
+    const attempts = 60;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 2000));
+
+      try {
+        const response = await fetch(
+          `/.netlify/functions/order-payment-status?reference=${encodeURIComponent(reference)}`,
+          {
+            method: "GET",
+            headers: { Authorization: `Bearer ${statusToken}` },
+            cache: "no-store"
+          }
+        );
+        if (!response.ok) continue;
+
+        const result = await response.json();
+        const status = result.paymentStatus || result.status;
+        if (status === "paid") {
+          showMpesaPaymentResult(true);
+          return;
+        }
+        if (status === "failed" || status === "cancelled") {
+          showMpesaPaymentResult(false);
+          return;
+        }
+      } catch (_) {
+        // Retry transient network errors while waiting for the callback.
+      }
+    }
+
+    setPaymentStatus("Still waiting for M-Pesa confirmation. Keep this page open.");
+  }
+
+  function showMpesaPaymentResult(isPaid) {
+    const banner = el("mpesaStkBanner");
+    if (banner) {
+      const title = isPaid ? "Payment confirmed" : "Payment not completed";
+      const message = isPaid
+        ? "Your order is confirmed. We received your payment."
+        : "The payment was not completed. You can try again from this page.";
+      banner.innerHTML =
+        '<i class="fa-solid ' + (isPaid ? "fa-circle-check" : "fa-circle-xmark") + '" aria-hidden="true"></i>' +
+        "<div><strong>" + title + "</strong><span>" + message + "</span></div>";
+      show(banner);
+    }
+
+    setPaymentStatus(isPaid ? "Payment confirmed" : "Payment not completed");
+    if (!isPaid) return;
+
+    const steps = document.querySelectorAll(".checkoutProgressStep");
+    if (steps.length >= 4) {
+      const paymentStep = steps[2];
+      const doneStep = steps[3];
+      paymentStep.classList.remove("isActive");
+      paymentStep.classList.add("isDone");
+      const paymentDot = paymentStep.querySelector(".checkoutProgressDot");
+      if (paymentDot) paymentDot.innerHTML = '<i class="fa-solid fa-check" aria-hidden="true"></i>';
+      doneStep.classList.add("isActive");
+      doneStep.classList.remove("isDone");
+    }
+
+    const title = document.querySelector(".checkoutTitle");
+    const lead = document.querySelector(".checkoutLead");
+    if (title) title.textContent = "Order confirmed";
+    if (lead) lead.textContent = "Your payment is confirmed. We’ll prepare your order next.";
   }
 
   /* ============================================================

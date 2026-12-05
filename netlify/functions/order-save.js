@@ -1,100 +1,137 @@
-/* order-save.js
-   ============================================================
-   R-TECH GEAR — ORDER CREATION ENDPOINT (Sprint 4A)
-   ============================================================
+/* POST /.netlify/functions/order-save
+   Creates or recovers one canonical order for a checkout identity.
+   This endpoint does not initiate a payment.
+*/
 
-   WHAT THIS IS:
-   POST /.netlify/functions/order-save
+"use strict";
 
-   Creates a new order record using the shared order-repository.js
-   module, and returns it (including the generated `reference`) to
-   the browser.
+const { createOrGetOrderForCheckout } = require("./order-repository");
+const { initializeBlobs } = require("./blob-lambda");
 
-   WHERE THIS FITS (not wired up yet — Sprint 4A is foundation only):
-   In a future sprint, checkout.html's payment flow will call this
-   BEFORE mpesa-stk.js / dpo-create-token.js, so the order exists in
-   storage first and its `reference` can be sent to the payment
-   provider as the AccountReference. That integration is intentionally
-   NOT part of this sprint — see Sprint 4A verification checklist.
-
-   REQUEST BODY:
-     {
-       customer: { name, phone, email },
-       items: [ ...cart items... ],
-       totals: { subtotal, shippingFee, total, currency },
-       delivery: { county, location, latitude, longitude, notes, deliveryMode },
-       payment: { method }   // only "method" is meaningful at creation time
-     }
-
-   RESPONSE:
-     200 { ok: true, order }
-     400 { ok: false, message }   // missing/invalid required fields
-     500 { ok: false, message }   // repository write failed
-   ============================================================ */
-
-const { createOrder } = require("./order-repository");
+function jsonResponse(statusCode, payload) {
+  return {
+    statusCode,
+    headers: {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store"
+    },
+    body: JSON.stringify(payload)
+  };
+}
 
 function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-exports.handler = async (event) => {
-  if (event.httpMethod !== "POST") {
-    return {
-      statusCode: 405,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ok: false, message: "Method not allowed" })
-    };
-  }
+function createOrderSaveHandler(createCheckoutOrder = createOrGetOrderForCheckout, initializeBlobContext = initializeBlobs) {
+  return async (event) => {
+    if (event.httpMethod !== "POST") {
+      return jsonResponse(405, { ok: false, code: "METHOD_NOT_ALLOWED", message: "Method not allowed" });
+    }
 
-  // Request body parsing — same pattern used by mpesa-stk.js.
-  let payload;
-  try {
-    payload = JSON.parse(event.body || "{}");
-  } catch (err) {
-    return {
-      statusCode: 400,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ok: false, message: "Invalid JSON body" })
-    };
-  }
+    let payload;
+    try {
+      payload = JSON.parse(event.body || "{}");
+    } catch (error) {
+      return jsonResponse(400, { ok: false, code: "INVALID_JSON", message: "Invalid JSON body" });
+    }
 
-  const { customer, items, totals, delivery, payment } = payload;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      return jsonResponse(400, { ok: false, code: "INVALID_REQUEST_BODY", message: "Invalid request body" });
+    }
 
-  // Minimum viable order: someone to deliver to, something to deliver,
-  // and a total worth charging. Everything else has safe defaults.
-  const errors = [];
-  if (!customer || !isNonEmptyString(customer.name)) errors.push("customer.name is required");
-  if (!customer || !isNonEmptyString(customer.phone)) errors.push("customer.phone is required");
-  if (!Array.isArray(items) || items.length === 0) errors.push("items must be a non-empty array");
-  if (!totals || !(Number(totals.total) > 0)) errors.push("totals.total must be greater than 0");
+    const {
+      checkoutIdentity,
+      customer,
+      items,
+      totals,
+      delivery,
+      payment
+    } = payload;
 
-  if (errors.length) {
-    return {
-      statusCode: 400,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ok: false, message: "Invalid order data", errors })
-    };
-  }
+    if (!isNonEmptyString(checkoutIdentity)) {
+      return jsonResponse(400, {
+        ok: false,
+        code: "CHECKOUT_IDENTITY_REQUIRED",
+        message: "A checkout identity is required."
+      });
+    }
 
-  try {
-    const order = await createOrder({ customer, items, totals, delivery, payment });
-    return {
-      statusCode: 200,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ok: true, order })
-    };
-  } catch (err) {
-    // DIAGNOSTIC LOGGING — Sprint 4A/4C forensic fix.
-    // The previous catch block discarded `err`, so the real cause of every
-    // order-save 500 was invisible in Netlify function logs. This line does
-    // NOT change the response the browser sees (still a generic 500) — it
-    // only surfaces the real error server-side so we can write the actual fix.
-    console.error("order-save: createOrder failed:", err && err.message, err && err.stack);
-    return {
-      statusCode: 500,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ok: false, message: "Could not save order. Please try again." })
-    };
-  }
-};
+    const errors = [];
+    if (!customer || !isNonEmptyString(customer.name)) errors.push("customer.name is required");
+    if (!customer || !isNonEmptyString(customer.phone)) errors.push("customer.phone is required");
+    if (!Array.isArray(items) || items.length === 0) errors.push("items must be a non-empty array");
+    if (!totals || !(Number(totals.total) > 0)) errors.push("totals.total must be greater than 0");
+
+    if (errors.length) {
+      return jsonResponse(400, {
+        ok: false,
+        code: "INVALID_ORDER_DATA",
+        message: "Invalid order data",
+        errors
+      });
+    }
+
+    try {
+      initializeBlobContext(event);
+      const result = await createCheckoutOrder({
+        checkoutIdentity: checkoutIdentity.trim(),
+        customer,
+        items,
+        totals,
+        delivery,
+        payment
+      });
+
+      return jsonResponse(200, {
+        ok: true,
+        created: result.created,
+        duplicate: !result.created,
+        initiatePayment: false,
+        order: result.order
+      });
+    } catch (error) {
+      if (error && error.code === "INVALID_CHECKOUT_IDENTITY") {
+        return jsonResponse(400, {
+          ok: false,
+          code: error.code,
+          message: error.message
+        });
+      }
+
+      if (error && error.code === "INVALID_CHECKOUT_PAYLOAD") {
+        return jsonResponse(400, {
+          ok: false,
+          code: error.code,
+          message: error.message
+        });
+      }
+
+      if (error && error.code === "CHECKOUT_IDEMPOTENCY_CONFLICT") {
+        return jsonResponse(409, {
+          ok: false,
+          code: error.code,
+          message: error.message
+        });
+      }
+
+      if (error && error.code === "CHECKOUT_CREATION_IN_PROGRESS") {
+        return jsonResponse(202, {
+          ok: false,
+          code: error.code,
+          message: error.message
+        });
+      }
+
+      console.error("order-save: checkout order creation failed:", error && error.message, error && error.stack);
+      return jsonResponse(500, {
+        ok: false,
+        code: "ORDER_SAVE_FAILED",
+        message: "Could not save order. Please try again."
+      });
+    }
+  };
+}
+
+exports.handler = createOrderSaveHandler();
+exports.createOrderSaveHandler = createOrderSaveHandler;
