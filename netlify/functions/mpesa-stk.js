@@ -11,7 +11,7 @@ const { initializeBlobs } = require("./blob-lambda");
 
 // Sandbox by default; set MPESA_BASE_URL="https://api.safaricom.co.ke" in Netlify env for production.
 const DARAJA_BASE_URL = process.env.MPESA_BASE_URL || "https://sandbox.safaricom.co.ke";
-const MPESA_CALLBACK_PATH = "/.netlify/functions/mpesa-callback";
+const MPESA_CALLBACK_PATH = "/api/payment-result";
 const DEFAULT_OAUTH_TIMEOUT_MS = 8000;
 const DEFAULT_STK_TIMEOUT_MS = 18000;
 
@@ -35,10 +35,10 @@ function resolveCallbackUrl(env = process.env) {
 
   try {
     const url = new URL(configured);
-    if (url.protocol !== "https:" || !isPublicHostname(url.hostname) || url.username || url.password) {
+    if (url.protocol !== "https:" || !isPublicHostname(url.hostname) ||
+      url.username || url.password || url.pathname !== MPESA_CALLBACK_PATH) {
       return null;
     }
-    url.pathname = MPESA_CALLBACK_PATH;
     url.search = "";
     url.hash = "";
     return url.toString();

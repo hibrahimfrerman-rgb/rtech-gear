@@ -64,7 +64,7 @@ test("mpesa-stk initializes Blobs before canonical order lookup", async () => {
       MPESA_CONSUMER_SECRET: "test-secret",
       MPESA_SHORTCODE: "TEST_SHORTCODE_PLACEHOLDER",
       MPESA_PASSKEY: "test-passkey",
-      MPESA_CALLBACK_URL: "https://example.test/callback",
+      MPESA_CALLBACK_URL: "https://example.test/api/payment-result",
       MPESA_BASE_URL: "https://sandbox.safaricom.co.ke",
       CONTEXT: "deploy-preview",
       RTECH_DARAJA_TEST_MODE: "true"
@@ -112,7 +112,7 @@ test("mpesa-stk returns a safe JSON response when the Daraja STK call times out"
       MPESA_CONSUMER_SECRET: "test-secret",
       MPESA_SHORTCODE: "TEST_SHORTCODE_PLACEHOLDER",
       MPESA_PASSKEY: "test-passkey",
-      MPESA_CALLBACK_URL: "https://example.test/callback",
+      MPESA_CALLBACK_URL: "https://example.test/api/payment-result",
       MPESA_BASE_URL: "https://sandbox.safaricom.co.ke"
     }
   });
