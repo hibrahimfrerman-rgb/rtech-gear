@@ -86,6 +86,49 @@ test("mpesa-stk initializes Blobs before canonical order lookup", async () => {
   );
   assert.deepEqual(sequence, ["initialize", "repository"]);
 });
+
+test("mpesa-stk returns a safe JSON response when the Daraja STK call times out", async () => {
+  const { createMpesaStkHandler } = require("../netlify/functions/mpesa-stk");
+  let fetchCount = 0;
+  let correlationSaved = false;
+
+  const handler = createMpesaStkHandler({
+    getOrder: async (reference) => ({
+      reference,
+      items: [{ id: "RT-P001-white", sku: "RT-P001-white", price: 100, qty: 1 }],
+      totals: { total: 100 }
+    }),
+    initializeBlobs: () => {},
+    saveMpesaCorrelation: async () => { correlationSaved = true; },
+    fetch: async () => {
+      fetchCount += 1;
+      if (fetchCount === 1) return { ok: true, status: 200, json: async () => ({ access_token: "test-token" }) };
+      return new Promise(() => {});
+    },
+    oauthTimeoutMs: 100,
+    stkTimeoutMs: 10,
+    env: {
+      MPESA_CONSUMER_KEY: "test-key",
+      MPESA_CONSUMER_SECRET: "test-secret",
+      MPESA_SHORTCODE: "TEST_SHORTCODE_PLACEHOLDER",
+      MPESA_PASSKEY: "test-passkey",
+      MPESA_CALLBACK_URL: "https://example.test/callback",
+      MPESA_BASE_URL: "https://sandbox.safaricom.co.ke"
+    }
+  });
+
+  const response = await handler({
+    httpMethod: "POST",
+    body: JSON.stringify({ phone: "0712345678", reference: "RTG-timeout" })
+  });
+
+  assert.equal(response.statusCode, 502);
+  assert.equal(response.headers["Content-Type"], "application/json");
+  assert.equal(JSON.parse(response.body).code, "DARAJA_STK_TIMEOUT");
+  assert.match(JSON.parse(response.body).message, /Check payment status before retrying/);
+  assert.equal(fetchCount, 2);
+  assert.equal(correlationSaved, false);
+});
 test("mpesa-callback initializes Blobs before correlation, order lookup, and payment update", async () => {
   const { createMpesaCallbackHandler } =
     require("../netlify/functions/mpesa-callback");

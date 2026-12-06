@@ -401,7 +401,15 @@
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ phone, name, email, reference: canonicalOrder.reference })
         });
-        const j = await r.json();
+        const j = window.RTechPaymentResponse.parsePaymentResponseBody(
+          await r.text(),
+          r.status
+        );
+        if (j.code === "DARAJA_STK_TIMEOUT" || j.code === "UNEXPECTED_PAYMENT_RESPONSE") {
+          showStkUncertainBanner();
+          void watchMpesaPayment(canonicalOrder.reference, canonicalOrder.paymentStatusToken);
+          return "outcome-unknown";
+        }
         if (!r.ok || !j.ok) throw new Error(j.message || "M-Pesa request failed");
         showStkPendingBanner(phone.replace(/^254/, "0"));
         setPaymentStatus("M-Pesa push sent — check your phone");
@@ -469,7 +477,11 @@
       const method = getRadio("payment") || "M-Pesa";
       this.disabled = true;
       this.innerHTML = '<i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Processing…';
-      await handlePayment(method);
+      const outcome = await handlePayment(method);
+      if (outcome === "outcome-unknown") {
+        this.innerHTML = '<i class="fa-solid fa-clock" aria-hidden="true"></i> Checking payment status';
+        return;
+      }
       this.disabled = false;
       syncPaymentUI(method);
     });
@@ -608,6 +620,23 @@
 
   function hideStkPendingBanner() {
     hide(el("mpesaStkBanner"));
+  }
+
+  function showStkUncertainBanner() {
+    let banner = el("mpesaStkBanner");
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "mpesaStkBanner";
+      banner.className = "mpesaConfirmBanner";
+      el("paymentSection")?.querySelector(".payActionRow")?.before(banner);
+    }
+    banner.innerHTML =
+      '<i class="fa-solid fa-clock" aria-hidden="true"></i>' +
+      '<div><strong>Checking payment status</strong>' +
+      '<span>We did not receive a clear response. Keep this page open while we check for confirmation. Do not send another request yet.</span></div>';
+    show(banner);
+    setPaymentStatus("Checking for a late M-Pesa confirmation");
+    banner.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
   /* ============================================================

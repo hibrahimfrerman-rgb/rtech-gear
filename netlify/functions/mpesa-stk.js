@@ -12,6 +12,8 @@ const { initializeBlobs } = require("./blob-lambda");
 // Sandbox by default; set MPESA_BASE_URL="https://api.safaricom.co.ke" in Netlify env for production.
 const DARAJA_BASE_URL = process.env.MPESA_BASE_URL || "https://sandbox.safaricom.co.ke";
 const MPESA_CALLBACK_PATH = "/.netlify/functions/mpesa-callback";
+const DEFAULT_OAUTH_TIMEOUT_MS = 8000;
+const DEFAULT_STK_TIMEOUT_MS = 18000;
 
 function isPublicHostname(hostname) {
   const host = hostname.toLowerCase();
@@ -77,13 +79,51 @@ function normalizeMsisdn(phone) {
   return digits;
 }
 
+async function fetchWithTimeout(fetchImpl, url, options, timeoutMs, phase) {
+  const controller = new AbortController();
+  const startedAt = Date.now();
+  let timer;
+
+  console.info("Daraja request started:", { phase });
+
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        const error = new Error("Daraja request timed out");
+        error.code = `DARAJA_${phase.toUpperCase()}_TIMEOUT`;
+        reject(error);
+      }, timeoutMs);
+    });
+    const response = await Promise.race([
+      fetchImpl(url, { ...options, signal: controller.signal }),
+      timeout
+    ]);
+    console.info("Daraja response received:", {
+      phase,
+      status: response.status,
+      durationMs: Date.now() - startedAt
+    });
+    return response;
+  } catch (error) {
+    console.error("Daraja request failed:", {
+      phase,
+      timedOut: error && error.code === `DARAJA_${phase.toUpperCase()}_TIMEOUT`,
+      durationMs: Date.now() - startedAt
+    });
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // OAuth: exchange consumer key/secret for a short-lived access token.
-async function getAccessToken(consumerKey, consumerSecret) {
+async function getAccessToken(consumerKey, consumerSecret, fetchImpl, timeoutMs) {
   const credentials = Buffer.from(`${consumerKey}:${consumerSecret}`).toString("base64");
-  const res = await fetch(`${DARAJA_BASE_URL}/oauth/v1/generate?grant_type=client_credentials`, {
+  const res = await fetchWithTimeout(fetchImpl, `${DARAJA_BASE_URL}/oauth/v1/generate?grant_type=client_credentials`, {
     method: "GET",
     headers: { Authorization: `Basic ${credentials}` }
-  });
+  }, timeoutMs, "oauth");
 
   if (!res.ok) throw new Error("OAuth token request failed");
 
@@ -105,8 +145,12 @@ function resolveMpesaAmount(order, env = process.env) {
 
 function createMpesaStkHandler(dependencies = {}) {
   const loadOrder = dependencies.getOrder || getOrder;
+  const saveCorrelation = dependencies.saveMpesaCorrelation || saveMpesaCorrelation;
   const initializeBlobContext = dependencies.initializeBlobs || initializeBlobs;
   const env = dependencies.env || process.env;
+  const fetchImpl = dependencies.fetch || ((...args) => globalThis.fetch(...args));
+  const oauthTimeoutMs = dependencies.oauthTimeoutMs ?? DEFAULT_OAUTH_TIMEOUT_MS;
+  const stkTimeoutMs = dependencies.stkTimeoutMs ?? DEFAULT_STK_TIMEOUT_MS;
 
   return async (event) => {
   if (event.httpMethod !== "POST") {
@@ -178,10 +222,19 @@ function createMpesaStkHandler(dependencies = {}) {
   }
 
   let order;
+  const orderLookupStartedAt = Date.now();
   try {
+    console.info("M-Pesa order lookup started");
     initializeBlobContext(event);
     order = await loadOrder(orderReference);
+    console.info("M-Pesa order lookup completed:", {
+      found: Boolean(order),
+      durationMs: Date.now() - orderLookupStartedAt
+    });
   } catch (error) {
+    console.error("M-Pesa order lookup failed:", {
+      durationMs: Date.now() - orderLookupStartedAt
+    });
     return {
       statusCode: 502,
       body: JSON.stringify({ ok: false, message: "Unable to load canonical order" })
@@ -219,7 +272,12 @@ const darajaAccountReference = orderReference.slice(0, 12);
   // OAuth step.
   let accessToken;
   try {
-    accessToken = await getAccessToken(MPESA_CONSUMER_KEY, MPESA_CONSUMER_SECRET);
+    accessToken = await getAccessToken(
+      MPESA_CONSUMER_KEY,
+      MPESA_CONSUMER_SECRET,
+      fetchImpl,
+      oauthTimeoutMs
+    );
   } catch (err) {
     return {
       statusCode: 502,
@@ -247,14 +305,14 @@ const darajaAccountReference = orderReference.slice(0, 12);
 
   // STK Push step.
   try {
-    const stkRes = await fetch(`${DARAJA_BASE_URL}/mpesa/stkpush/v1/processrequest`, {
+    const stkRes = await fetchWithTimeout(fetchImpl, `${DARAJA_BASE_URL}/mpesa/stkpush/v1/processrequest`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${accessToken}`
       },
       body: JSON.stringify(stkPayload)
-    });
+    }, stkTimeoutMs, "stk");
 
     let stkData = {};
     try {
@@ -284,11 +342,16 @@ const darajaAccountReference = orderReference.slice(0, 12);
 
     const checkoutRequestId = stkData.CheckoutRequestID;
 
-    await saveMpesaCorrelation({
+    const correlationStartedAt = Date.now();
+    console.info("M-Pesa correlation save started");
+    await saveCorrelation({
       accountReference: orderReference,
       checkoutRequestId,
       merchantRequestId: stkData.MerchantRequestID,
       createdAt: new Date().toISOString()
+    });
+    console.info("M-Pesa correlation save completed:", {
+      durationMs: Date.now() - correlationStartedAt
     });
 
     return {
@@ -302,10 +365,17 @@ const darajaAccountReference = orderReference.slice(0, 12);
       })
     };
   } catch (err) {
+    const timedOut = err && err.code === "DARAJA_STK_TIMEOUT";
     return {
       statusCode: 502,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ok: false, message: "M-Pesa request failed. Please try again." })
+      body: JSON.stringify({
+        ok: false,
+        code: timedOut ? "DARAJA_STK_TIMEOUT" : "MPESA_REQUEST_FAILED",
+        message: timedOut
+          ? "M-Pesa did not confirm the request in time. Check payment status before retrying."
+          : "M-Pesa request failed. Please try again."
+      })
     };
   }
   };
