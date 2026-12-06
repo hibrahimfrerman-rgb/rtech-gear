@@ -1,7 +1,43 @@
-const { getStore } = require("@netlify/blobs");
-const { blobOptions } = require("./blob-context");
 const { getOrder, updateOrderPayment } = require("./order-repository");
-exports.handler = async (event) => {
+const { resolveDarajaTestPricing } = require("./test-pricing-policy");
+const { getMpesaCorrelation } = require("./mpesa-correlation-repository");
+const { initializeBlobs } = require("./blob-lambda");
+
+function normalizePhone(value) {
+  const digits = String(value || "").replace(/\D/g, "");
+  if (digits.startsWith("254")) return digits;
+  if (digits.startsWith("0")) return "254" + digits.slice(1);
+  return digits;
+}
+
+function resolveExpectedMpesAmount(order, env = process.env) {
+  const testPricing = resolveDarajaTestPricing({
+    env,
+    items: order && order.items
+  });
+  return testPricing.testMode
+    ? testPricing.testAmount
+    : Number(order && order.totals && order.totals.total);
+}
+
+function createMpesaCallbackHandler(dependencies = {}) {
+  const loadOrder = dependencies.getOrder || getOrder;
+  const updatePayment = dependencies.updateOrderPayment || updateOrderPayment;
+  const loadCorrelation = dependencies.getMpesaCorrelation || getMpesaCorrelation;
+  const initializeBlobContext = dependencies.initializeBlobs || initializeBlobs;
+  const env = dependencies.env || process.env;
+
+  return async (event) => {
+
+  // Keep endpoint probes successful without processing payment data; only
+  // POST is allowed to reach the reconciliation logic.
+  if (event.httpMethod === "GET" || event.httpMethod === "HEAD" || event.httpMethod === "OPTIONS") {
+    return {
+      statusCode: 200,
+      headers: { "Content-Type": "application/json" },
+      body: event.httpMethod === "HEAD" ? "" : JSON.stringify({ ok: true, message: "Callback endpoint ready" })
+    };
+  }
 
   if (event.httpMethod !== "POST") {
     return {
@@ -106,11 +142,16 @@ try {
   });
 
   // Resolve which order this callback belongs to (needed for paid AND failed).
+  try {
+    initializeBlobContext(event);
+  } catch (error) {
+    console.error("Blobs initialization failed:", error);
+    return notHandled("Blobs initialization failed");
+  }
+
   let correlation = null;
   try {
-    correlation = await getStore("mpesa-correlations", blobOptions()).get(checkoutRequestId, {
-      type: "json"
-    });
+    correlation = await loadCorrelation(checkoutRequestId);
   } catch (error) {
     console.error("Correlation lookup failed:", error);
     return notHandled("Correlation lookup failed");
@@ -123,11 +164,36 @@ try {
     return notHandled("No order correlation found");
   }
 
-  const existingOrder = await getOrder(accountReference);
+  let existingOrder = null;
+  try {
+    existingOrder = await loadOrder(accountReference);
+  } catch (error) {
+    console.error("Failed to load order for M-Pesa callback:", error);
+    return notHandled("Order lookup failed");
+  }
 
   if (!existingOrder) {
     console.error("UNRECONCILED M-PESA CALLBACK: order not found:", accountReference);
     return notHandled("Order not found");
+  }
+
+  if (paymentStatus === "paid") {
+    const callbackAmount = Number(paymentResult.amount);
+    const storedAmount = resolveExpectedMpesAmount(existingOrder, env);
+    const callbackPhone = normalizePhone(paymentResult.phone);
+    const storedPhone = normalizePhone(existingOrder.customer && existingOrder.customer.phone);
+    const amountMatches = Number.isFinite(callbackAmount) && Number.isFinite(storedAmount) && callbackAmount === storedAmount;
+    const phoneMatches = Boolean(callbackPhone) && Boolean(storedPhone) && callbackPhone === storedPhone;
+
+    if (!amountMatches || !phoneMatches) {
+      console.error("M-PESA CALLBACK VALIDATION FAILED:", {
+        accountReference,
+        checkoutRequestId,
+        amountMatches,
+        phoneMatches
+      });
+      return notHandled("Callback validation failed");
+    }
   }
 
   // Idempotency: a "paid" order is final. Never rewrite or downgrade it.
@@ -146,7 +212,7 @@ try {
   }
 
   try {
-    await updateOrderPayment(accountReference, {
+    await updatePayment(accountReference, {
       status: paymentStatus,
       payment: paymentResult
     });
@@ -163,4 +229,9 @@ try {
     })
   };
 
-};
+  };
+}
+
+exports.handler = createMpesaCallbackHandler();
+exports.createMpesaCallbackHandler = createMpesaCallbackHandler;
+exports.resolveExpectedMpesAmount = resolveExpectedMpesAmount;
